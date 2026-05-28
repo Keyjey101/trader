@@ -1,0 +1,62 @@
+# ─────────────────────────────────────────────
+# Autonomous Trading Agent — Configuration
+# ─────────────────────────────────────────────
+
+# ── Risk limits ──────────────────────────────
+risk:
+  max_position_pct: 5.0        # max % of portfolio per single position
+  max_daily_loss_pct: 2.0      # halt trading if day loss exceeds this
+  max_per_trade_loss_pct: 1.5  # hard stop-loss per trade (% of portfolio)
+  max_portfolio_positions: 15   # max simultaneous open positions
+  min_cash_reserve_pct: 10.0   # always keep at least 10% in cash
+  use_margin: false            # NEVER use margin
+
+# ── Universe ──────────────────────────────────
+universe:
+  watchlist_max_size: 40
+  blacklist:
+    - TSLA   # example: too volatile for this strategy
+    - MEME
+
+# ── Fundamental screening thresholds ─────────
+screening:
+  min_market_cap_bn: 2.0       # $2B+ market cap only
+  max_pe_ratio: 60             # skip if P/E > 60
+  min_roe: 0.10                # ROE >= 10%
+  max_debt_to_equity: 3.0      # conservative debt filter
+  min_revenue_growth_yoy: 0.0  # at least flat revenue
+
+# ── Broker ────────────────────────────────────
+broker:
+  mode: paper                  # paper | live
+  alpaca_base_url_paper: "https://paper-api.alpaca.markets"
+  alpaca_base_url_live:  "https://api.alpaca.markets"
+
+# ── News ──────────────────────────────────────
+news:
+  sources:
+    - newsapi
+    - seeking_alpha_rss
+    - reuters_rss
+  max_articles_per_run: 30
+  relevance_half_life_hours: 48  # news older than 2 days loses half its weight
+
+# ── Scheduling (for documentation/reference) ─
+schedule:
+  premarket:    "0 7 * * 1-5"       # 07:00 ET Mon-Fri
+  market_open:  "30 9 * * 1-5"      # 09:30 ET
+  midday:       "0 12 * * 1-5"      # 12:00 ET
+  market_close: "0 16 * * 1-5"      # 16:00 ET
+  weekly:       "30 16 * * 5"       # Friday 16:30 ET
+
+# ── Paths ─────────────────────────────────────
+paths:
+  memory_dir: "./memory"
+  reports_dir: "./reports"
+  skills_dir: "./skills"
+  logs_dir: "./logs"
+
+# ── Claude CLI ───────────────────────────────
+claude:
+  model: "claude-opus-4-7"
+  dangerously_skip_permissions: true

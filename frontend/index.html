@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trading Agent Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', monospace;
+      background: #0f1117;
+      color: #e2e8f0;
+      min-height: 100vh;
+    }
+
+    header {
+      background: #1a1d27;
+      border-bottom: 1px solid #2d3148;
+      padding: 1rem 2rem;
+      display: flex;
+      align-items: center;
+      gap: 1.5rem;
+    }
+
+    header h1 { font-size: 1.2rem; font-weight: 600; color: #a78bfa; }
+    #status-badge {
+      padding: 0.2rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      background: #1e3a2f;
+      color: #34d399;
+    }
+    #last-update { margin-left: auto; font-size: 0.8rem; color: #64748b; }
+
+    main { padding: 1.5rem 2rem; max-width: 1400px; margin: 0 auto; }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: 1.5rem; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-bottom: 1.5rem; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; margin-bottom: 1.5rem; }
+
+    .card {
+      background: #1a1d27;
+      border: 1px solid #2d3148;
+      border-radius: 10px;
+      padding: 1.2rem;
+    }
+
+    .card h2 {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #64748b;
+      margin-bottom: 0.75rem;
+    }
+
+    .metric-value {
+      font-size: 1.8rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric-sub { font-size: 0.8rem; color: #64748b; margin-top: 0.25rem; }
+
+    .positive { color: #34d399; }
+    .negative { color: #f87171; }
+    .neutral  { color: #94a3b8; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+    th { text-align: left; padding: 0.6rem 0.75rem; color: #64748b; font-weight: 500;
+         border-bottom: 1px solid #2d3148; font-size: 0.75rem; text-transform: uppercase; }
+    td { padding: 0.6rem 0.75rem; border-bottom: 1px solid #1e2234; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: #1e2234; }
+
+    .badge {
+      display: inline-block; padding: 0.15rem 0.5rem;
+      border-radius: 4px; font-size: 0.7rem; font-weight: 600;
+    }
+    .badge-buy    { background: #1e3a2f; color: #34d399; }
+    .badge-sell   { background: #3b1f1f; color: #f87171; }
+    .badge-hold   { background: #1e2a3b; color: #60a5fa; }
+    .badge-stop   { background: #3b2c1f; color: #fb923c; }
+
+    canvas { max-height: 220px; }
+
+    .error-banner {
+      background: #3b1f1f; border: 1px solid #f87171;
+      border-radius: 8px; padding: 1rem; margin-bottom: 1rem;
+      display: none;
+    }
+
+    .loading { color: #64748b; text-align: center; padding: 2rem; }
+
+    @media (max-width: 900px) {
+      .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Trading Agent</h1>
+  <span id="status-badge">LIVE</span>
+  <span id="last-update">Loading...</span>
+</header>
+
+<main>
+  <div id="error-banner" class="error-banner">
+    Could not load CSV data. Make sure the reports/ folder is accessible.
+    <br>Tip: <code>python3 -m http.server 8080</code> from the project root.
+  </div>
+
+  <!-- KPI Row -->
+  <div class="grid-4">
+    <div class="card">
+      <h2>Portfolio Value</h2>
+      <div class="metric-value" id="equity">—</div>
+      <div class="metric-sub" id="equity-sub">—</div>
+    </div>
+    <div class="card">
+      <h2>Today's P&L</h2>
+      <div class="metric-value" id="day-pnl">—</div>
+      <div class="metric-sub" id="day-pnl-sub">vs SPY —</div>
+    </div>
+    <div class="card">
+      <h2>Total P&L</h2>
+      <div class="metric-value" id="total-pnl">—</div>
+      <div class="metric-sub" id="total-pnl-sub">since inception</div>
+    </div>
+    <div class="card">
+      <h2>Alpha vs S&P</h2>
+      <div class="metric-value" id="alpha">—</div>
+      <div class="metric-sub">cumulative alpha</div>
+    </div>
+  </div>
+
+  <!-- Charts -->
+  <div class="grid-2">
+    <div class="card">
+      <h2>Equity Curve</h2>
+      <canvas id="equity-chart"></canvas>
+    </div>
+    <div class="card">
+      <h2>Daily P&L vs SPY</h2>
+      <canvas id="pnl-chart"></canvas>
+    </div>
+  </div>
+
+  <!-- Trades & Signals -->
+  <div class="grid-2">
+    <div class="card">
+      <h2>Recent Trades</h2>
+      <div id="trades-table"><div class="loading">Loading...</div></div>
+    </div>
+    <div class="card">
+      <h2>Signal History</h2>
+      <div id="signals-table"><div class="loading">Loading...</div></div>
+    </div>
+  </div>
+</main>
+
+<script>
+// ── CSV Parser ─────────────────────────────────────────────────────────────
+function parseCSV(text) {
+  const lines = text.trim().split('\n');
+  if (lines.length < 2) return [];
+  const headers = lines[0].split(',').map(h => h.trim());
+  return lines.slice(1).map(line => {
+    const values = line.split(',');
+    return Object.fromEntries(headers.map((h, i) => [h, (values[i] || '').trim()]));
+  });
+}
+
+async function fetchCSV(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  return parseCSV(await r.text());
+}
+
+// ── Formatting ─────────────────────────────────────────────────────────────
+function fmtUSD(v) {
+  const n = parseFloat(v);
+  if (isNaN(n)) return '—';
+  return (n >= 0 ? '+' : '') + '$' + Math.abs(n).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+}
+function fmtPct(v) {
+  const n = parseFloat(v);
+  if (isNaN(n)) return '—';
+  return (n >= 0 ? '+' : '') + n.toFixed(2) + '%';
+}
+function colorClass(v) {
+  const n = parseFloat(v);
+  if (isNaN(n)) return 'neutral';
+  return n > 0 ? 'positive' : n < 0 ? 'negative' : 'neutral';
+}
+function badge(action) {
+  const a = (action || '').toLowerCase();
+  if (a === 'buy') return '<span class="badge badge-buy">BUY</span>';
+  if (a === 'sell') return '<span class="badge badge-sell">SELL</span>';
+  if (a === 'stop_loss' || a === 'stop-loss') return '<span class="badge badge-stop">STOP</span>';
+  return `<span class="badge badge-hold">${action}</span>`;
+}
+
+// ── Charts ─────────────────────────────────────────────────────────────────
+let equityChart, pnlChart;
+
+function initCharts(pnlData) {
+  const dates = pnlData.map(r => r.date);
+  const equity = pnlData.map(r => parseFloat(r.portfolio_equity) || null);
+  const dayPnl = pnlData.map(r => parseFloat(r.day_pnl_pct) || 0);
+  const spyDay = pnlData.map(r => parseFloat(r.spy_day_return) || 0);
+
+  const chartDefaults = {
+    responsive: true,
+    plugins: { legend: { labels: { color: '#94a3b8', boxWidth: 12, font: { size: 11 } } } },
+    scales: {
+      x: { ticks: { color: '#64748b', maxTicksLimit: 8, font: { size: 10 } }, grid: { color: '#1e2234' } },
+      y: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#1e2234' } },
+    },
+  };
+
+  equityChart = new Chart(document.getElementById('equity-chart'), {
+    type: 'line',
+    data: {
+      labels: dates,
+      datasets: [{
+        label: 'Portfolio ($)',
+        data: equity,
+        borderColor: '#a78bfa',
+        backgroundColor: 'rgba(167,139,250,0.08)',
+        fill: true,
+        tension: 0.3,
+        pointRadius: 2,
+      }]
+    },
+    options: { ...chartDefaults },
+  });
+
+  pnlChart = new Chart(document.getElementById('pnl-chart'), {
+    type: 'bar',
+    data: {
+      labels: dates,
+      datasets: [
+        { label: 'Agent %', data: dayPnl, backgroundColor: dayPnl.map(v => v >= 0 ? 'rgba(52,211,153,0.7)' : 'rgba(248,113,113,0.7)') },
+        { label: 'SPY %',   data: spyDay, backgroundColor: 'rgba(148,163,184,0.3)', type: 'line', borderColor: '#60a5fa', pointRadius: 2, tension: 0.3 },
+      ]
+    },
+    options: { ...chartDefaults },
+  });
+}
+
+// ── Tables ─────────────────────────────────────────────────────────────────
+function renderTradesTable(trades) {
+  const recent = trades.slice(-20).reverse();
+  if (!recent.length) { document.getElementById('trades-table').innerHTML = '<div class="loading">No trades yet</div>'; return; }
+  const rows = recent.map(t => `
+    <tr>
+      <td>${t.date}</td>
+      <td><strong>${t.ticker}</strong></td>
+      <td>${badge(t.side || t.action)}</td>
+      <td>${t.qty}</td>
+      <td>$${parseFloat(t.fill_price || 0).toFixed(2)}</td>
+      <td class="${colorClass(t.realized_pnl)}">${t.realized_pnl ? fmtUSD(t.realized_pnl) : '—'}</td>
+    </tr>`).join('');
+  document.getElementById('trades-table').innerHTML = `
+    <table>
+      <thead><tr><th>Date</th><th>Ticker</th><th>Side</th><th>Qty</th><th>Price</th><th>P&L</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
+function renderSignalsTable(signals) {
+  const recent = signals.slice(-15).reverse();
+  if (!recent.length) { document.getElementById('signals-table').innerHTML = '<div class="loading">No signals yet</div>'; return; }
+  const rows = recent.map(s => `
+    <tr>
+      <td>${s.date}</td>
+      <td><strong>${s.ticker || '—'}</strong></td>
+      <td><span class="badge badge-${s.direction === 'bullish' ? 'buy' : s.direction === 'bearish' ? 'sell' : 'hold'}">${s.direction || '—'}</span></td>
+      <td>${s.catalyst ? s.catalyst.slice(0,30) + '…' : '—'}</td>
+      <td>${s.action_taken || '—'}</td>
+    </tr>`).join('');
+  document.getElementById('signals-table').innerHTML = `
+    <table>
+      <thead><tr><th>Date</th><th>Ticker</th><th>Signal</th><th>Catalyst</th><th>Action</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
+// ── KPI Summary ────────────────────────────────────────────────────────────
+function updateKPIs(pnlData) {
+  if (!pnlData.length) return;
+  const latest = pnlData[pnlData.length - 1];
+  const first = pnlData[0];
+
+  const equity = parseFloat(latest.portfolio_equity) || 0;
+  const startEquity = parseFloat(first.portfolio_equity) || equity;
+  const totalPnlPct = startEquity ? ((equity / startEquity) - 1) * 100 : 0;
+
+  const cumAlpha = pnlData.reduce((sum, r) => {
+    return sum + (parseFloat(r.alpha_day) || 0);
+  }, 0);
+
+  const dayPnl = parseFloat(latest.day_pnl_pct) || 0;
+  const spyDay = parseFloat(latest.spy_day_return) || 0;
+
+  document.getElementById('equity').textContent = '$' + equity.toLocaleString('en-US', {minimumFractionDigits: 2});
+  document.getElementById('equity').className = 'metric-value neutral';
+
+  const dpEl = document.getElementById('day-pnl');
+  dpEl.textContent = fmtPct(dayPnl);
+  dpEl.className = 'metric-value ' + colorClass(dayPnl);
+  document.getElementById('day-pnl-sub').textContent = `vs SPY ${fmtPct(spyDay)}`;
+
+  const tpEl = document.getElementById('total-pnl');
+  tpEl.textContent = fmtPct(totalPnlPct);
+  tpEl.className = 'metric-value ' + colorClass(totalPnlPct);
+  document.getElementById('total-pnl-sub').textContent = `$${Math.abs(equity - startEquity).toLocaleString('en-US', {minimumFractionDigits: 2})}`;
+
+  const aEl = document.getElementById('alpha');
+  aEl.textContent = fmtPct(cumAlpha);
+  aEl.className = 'metric-value ' + colorClass(cumAlpha);
+
+  document.getElementById('last-update').textContent = `Last update: ${latest.date} ${latest.session || ''}`;
+}
+
+// ── Boot ───────────────────────────────────────────────────────────────────
+async function init() {
+  try {
+    const [pnlData, tradesData, signalsData] = await Promise.all([
+      fetchCSV('../reports/pnl.csv'),
+      fetchCSV('../reports/trades.csv'),
+      fetchCSV('../reports/signals.csv'),
+    ]);
+
+    updateKPIs(pnlData);
+    initCharts(pnlData);
+    renderTradesTable(tradesData);
+    renderSignalsTable(signalsData);
+  } catch (err) {
+    console.error(err);
+    const banner = document.getElementById('error-banner');
+    banner.style.display = 'block';
+    banner.textContent = 'Error loading data: ' + err.message +
+      '. Serve with: python3 -m http.server 8080 from project root, then open http://localhost:8080/frontend/';
+    // Clear loading states
+    document.getElementById('trades-table').innerHTML = '<div class="loading">No data — start the server first</div>';
+    document.getElementById('signals-table').innerHTML = '<div class="loading">No data — start the server first</div>';
+  }
+}
+
+init();
+setInterval(init, 60000); // auto-refresh every minute
+</script>
+</body>
+</html>
