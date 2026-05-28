@@ -91,21 +91,34 @@ else:
 run_premarket() {
     log "=== PREMARKET PHASE starting ==="
 
-    TICKERS=$(get_watchlist_tickers)
-    log "Watchlist tickers: $TICKERS"
+    # 1. Screen the universe — agent finds its own candidates autonomously
+    log "Screening universe for candidates..."
+    SCREENING_JSON=$($PYTHON "$SKILLS/screener/screener.py" 25 2>>"$LOG_FILE" || echo '{"error":"screener failed","top_tickers":[]}')
+    SCREEN_TICKERS=$(echo "$SCREENING_JSON" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+print(' '.join(d.get('top_tickers', [])[:15]))
+" 2>/dev/null || echo "")
+    PASSED=$(echo "$SCREENING_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('passed_filter',0))" 2>/dev/null || echo "0")
+    log "Screener: $PASSED passed filter. Top tickers: $SCREEN_TICKERS"
 
-    # 1. Fetch fundamental data
-    log "Fetching fundamentals..."
-    FUNDAMENTAL_DATA=$($PYTHON "$SKILLS/fundamental_analysis/analyzer.py" $TICKERS 2>>"$LOG_FILE" || echo "[]")
+    # Also include tickers from existing open positions (always analyze what we own)
+    POSITION_TICKERS=$(echo '{"action":"get_positions"}' \
+        | $PYTHON "$SKILLS/broker_api/alpaca_client.py" 2>/dev/null \
+        | python3 -c "import sys,json; d=json.load(sys.stdin); print(' '.join(p['ticker'] for p in d.get('positions',[])))" 2>/dev/null || echo "")
 
-    # 2. Fetch news
+    ALL_TICKERS="$SCREEN_TICKERS $POSITION_TICKERS"
+    ALL_TICKERS=$(echo "$ALL_TICKERS" | tr ' ' '\n' | sort -u | tr '\n' ' ')
+    log "Running full analysis on: $ALL_TICKERS"
+
+    # 2. Deep fundamental analysis on screened candidates
+    log "Running fundamental analysis..."
+    FUNDAMENTAL_DATA=$($PYTHON "$SKILLS/fundamental_analysis/analyzer.py" $ALL_TICKERS 2>>"$LOG_FILE" || echo "[]")
+
+    # 3. Fetch news for screened tickers
     log "Fetching news..."
-    NEWS_JSON=$($PYTHON "$SKILLS/news_reader/reader.py" $TICKERS 2>>"$LOG_FILE" || echo "{}")
+    NEWS_JSON=$($PYTHON "$SKILLS/news_reader/reader.py" $ALL_TICKERS 2>>"$LOG_FILE" || echo "{}")
     NEWS_DATA=$(echo "$NEWS_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('formatted_for_claude','No news'))" 2>/dev/null || echo "News unavailable")
-
-    # 3. Get broker state
-    log "Fetching broker account state..."
-    BROKER_STATE=$(echo '{"action":"get_positions"}' | $PYTHON "$SKILLS/broker_api/alpaca_client.py" 2>>"$LOG_FILE" || echo "{}")
 
     # 4. Build prompt
     MINUTES_TO_OPEN=$(( (9*60+30) - ($(date +%H)*60 + $(date +%M)) ))
@@ -119,22 +132,27 @@ run_premarket() {
 
     cat >> /tmp/prompt_premarket.md << EOF
 
-### Current Portfolio State
-$(cat "$MEMORY/portfolio_state.md")
+### Screening Results (top candidates from universe)
+\`\`\`json
+$SCREENING_JSON
+\`\`\`
 
-### Current Watchlist
-$(cat "$MEMORY/watchlist.md")
-
-### Strategy
-$(cat "$MEMORY/strategy.md")
-
-### Latest Fundamental Analysis
+### Deep Fundamental Analysis (full metrics on top candidates)
 \`\`\`json
 $FUNDAMENTAL_DATA
 \`\`\`
 
 ### Latest News
 $NEWS_DATA
+
+### Current Portfolio State
+$(cat "$MEMORY/portfolio_state.md")
+
+### Current Watchlist (your previous research)
+$(cat "$MEMORY/watchlist.md")
+
+### Strategy Rules
+$(cat "$MEMORY/strategy.md")
 EOF
 
     # 5. Call Claude
@@ -144,28 +162,91 @@ EOF
     # 6. Parse Claude response
     PLAN_JSON=$(extract_json /tmp/premarket_response.txt) || die "Failed to parse Claude response"
 
-    # 7. Record signals to CSV
+    # 7. Update watchlist.md based on Claude's decisions
+    echo "$PLAN_JSON" | python3 << 'PYEOF'
+import sys, json, os, re
+from datetime import datetime
+
+plan = json.load(sys.stdin)
+updates = plan.get("watchlist_updates", {})
+wl_path = os.path.expandvars("$MEMORY/watchlist.md")
+
+with open(wl_path) as f:
+    content = f.read()
+
+today = datetime.now().strftime("%Y-%m-%d")
+
+# Add to Active Watch
+for item in updates.get("add_active", []):
+    ticker = item.get("ticker", "")
+    reason = item.get("reason", "")
+    catalyst_date = item.get("catalyst_date", "TBD")
+    if ticker and ticker not in content:
+        row = f"| {ticker} | | | {reason[:50]} | {catalyst_date} | | WATCH |"
+        content = content.replace(
+            "| _(add entries)_ | | | | | | |",
+            f"{row}\n| _(add entries)_ | | | | | | |"
+        )
+        print(f"[watchlist] Added to active: {ticker}", flush=True)
+
+# Add to Research Queue
+for item in updates.get("add_research", []):
+    ticker = item.get("ticker", "")
+    reason = item.get("reason", "")
+    if ticker and ticker not in content:
+        row = f"| {ticker} | | | {reason[:60]} |"
+        content = content.replace(
+            "| _(add entries)_ | | | |",
+            f"{row}\n| _(add entries)_ | | | |"
+        )
+        print(f"[watchlist] Added to research: {ticker}", flush=True)
+
+# Remove stale entries
+for item in updates.get("remove", []):
+    ticker = item.get("ticker", "")
+    reason = item.get("reason", "")
+    if ticker:
+        # Comment out the row rather than delete (preserves audit trail)
+        content = re.sub(
+            r'(\| ' + re.escape(ticker) + r' \|[^\n]+)',
+            r'<!-- REMOVED ' + today + ' — ' + reason[:40] + r' \1 -->',
+            content
+        )
+        print(f"[watchlist] Removed: {ticker} ({reason})", flush=True)
+
+with open(wl_path, "w") as f:
+    f.write(content)
+PYEOF
+
+    # 8. Record signals
     echo "$PLAN_JSON" | python3 -c "
-import sys, json
+import sys, json, subprocess, os
 plan = json.load(sys.stdin)
 for sig in plan.get('signals_to_record', []):
-    import subprocess
     inp = json.dumps({'type': 'signal', 'data': sig})
-    subprocess.run(['python3', '$SKILLS/reporter/csv_writer.py'], input=inp, text=True)
+    subprocess.run(['python3', os.path.expandvars('$SKILLS/reporter/csv_writer.py')], input=inp, text=True)
 " 2>>"$LOG_FILE" || log "Warning: signal recording failed"
 
-    # 8. Update portfolio session notes
+    # 9. Update portfolio session notes
     NOTES=$(echo "$PLAN_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('session_notes',''))" 2>/dev/null || echo "")
     if [[ -n "$NOTES" ]]; then
-        sed -i "s/^## Session Notes.*/## Session Notes\n$NOTES/" "$MEMORY/portfolio_state.md" 2>/dev/null || true
+        python3 -c "
+import re, os
+path = os.path.expandvars('$MEMORY/portfolio_state.md')
+content = open(path).read()
+notes_block = '''## Session Notes
+$NOTES'''
+content = re.sub(r'## Session Notes\n.*', notes_block, content, flags=re.DOTALL | re.MULTILINE)
+open(path, 'w').write(content)
+" 2>/dev/null || true
     fi
 
-    # 9. Save plan for market_open phase
+    # 10. Save plan for market_open
     echo "$PLAN_JSON" > "$LOG_DIR/${DATE}_premarket_plan.json"
 
     AGGRESSION=$(echo "$PLAN_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('aggression_level','MEDIUM'))" 2>/dev/null || echo "MEDIUM")
     IDEAS=$(echo "$PLAN_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d.get('new_ideas',[])))" 2>/dev/null || echo "0")
-    log "Premarket complete. Aggression: $AGGRESSION. Ideas: $IDEAS"
+    log "Premarket complete. Aggression: $AGGRESSION. New ideas: $IDEAS"
 }
 
 # ── MARKET OPEN PHASE ─────────────────────────────────────────────────────────
